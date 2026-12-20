@@ -61,6 +61,7 @@ class LabelService:
             "captures_dir": str(default_captures_dir(self.cfg)),
             "captures_dir_override": str(self.cfg["captures_dir"]) if self.cfg.get("captures_dir") else "",
             "export_unlabeled": self.cfg["export_unlabeled"],
+            "guide_snap_px": int(self.cfg.get("guide_snap_px", 12)),
             "seed": self.cfg["seed"],
             "label_mode": self.cfg.get("label_mode", "detect"),
             "hard_cases_dir": str(self.cfg["hard_cases_dir"]),
@@ -85,6 +86,7 @@ class LabelService:
             "captures_dir",
             "inbox",
             "export_unlabeled",
+            "guide_snap_px",
             "seed",
             "label_mode",
             "hard_cases_dir",
@@ -104,6 +106,14 @@ class LabelService:
             payload["classes"] = names
         if "val_ratio" in payload:
             payload["val_ratio"] = float(payload["val_ratio"])
+        if "guide_snap_px" in payload:
+            try:
+                px = int(payload["guide_snap_px"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError("guide_snap_px must be an integer 0–64") from exc
+            if px < 0 or px > 64:
+                raise ValueError("guide_snap_px must be an integer 0–64")
+            payload["guide_snap_px"] = px
         if "label_mode" in payload:
             mode = str(payload["label_mode"]).strip().lower()
             if mode not in ("detect", "segment"):

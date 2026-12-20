@@ -56,8 +56,71 @@
       position: relative; background: #111; border-radius: 0 0 12px 12px;
       min-height: calc(100vh - 260px); display: flex; align-items: center; justify-content: center;
       overflow: hidden; cursor: crosshair;
+      container-type: inline-size;
     }
-    .canvas-wrap canvas { max-width: 100%; max-height: calc(100vh - 260px); display: block; }
+    .canvas-wrap canvas.label-canvas { max-width: 100%; max-height: calc(100vh - 260px); display: block; }
+    .canvas-wrap.detect-rulers canvas.label-canvas {
+      max-width: calc(100cqi - 22px); max-height: calc(100vh - 282px);
+    }
+    .ruler-stage {
+      display: grid; grid-template-columns: 22px auto; grid-template-rows: 22px auto;
+      background: #1a1a1a; box-shadow: 0 0 0 1px #333; max-width: 100%;
+    }
+    .ruler-corner {
+      width: 22px; height: 22px; background: #2b2b2b;
+      border-right: 1px solid #444; border-bottom: 1px solid #444; box-sizing: border-box;
+    }
+    .ruler-h, .ruler-v { display: block; background: #2b2b2b; max-width: none; max-height: none; }
+    .ruler-h { cursor: ns-resize; border-bottom: 1px solid #444; }
+    .ruler-v { cursor: ew-resize; border-right: 1px solid #444; }
+    .canvas-stack {
+      position: relative; line-height: 0;
+      width: fit-content; height: fit-content;
+      justify-self: start; align-self: start;
+    }
+    .guide-layer { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; }
+    .guide-line {
+      position: absolute; pointer-events: none; background: #1ec8ff;
+      box-shadow: 0 0 0 0.5px rgba(0, 40, 80, 0.35);
+    }
+    .canvas-wrap.ctrl-guides .guide-line { pointer-events: auto; }
+    .guide-line.h { left: 0; right: 0; height: 1px; margin-top: -0.5px; cursor: default; }
+    .guide-line.v { top: 0; bottom: 0; width: 1px; margin-left: -0.5px; cursor: default; }
+    .canvas-wrap.ctrl-guides .guide-line.h { cursor: ns-resize; }
+    .canvas-wrap.ctrl-guides .guide-line.v { cursor: ew-resize; }
+    .guide-cross {
+      position: absolute; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px;
+      border: 1px solid #1ec8ff; border-radius: 50%; pointer-events: none;
+      box-shadow: 0 0 0 1px rgba(0, 20, 40, 0.35);
+    }
+    .guide-cross.snap {
+      width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px;
+      background: rgba(30, 200, 255, 0.35);
+    }
+    .guide-line.h::before, .guide-line.v::before {
+      content: ""; position: absolute;
+    }
+    .guide-line.h::before { left: 0; right: 0; top: -3px; height: 7px; }
+    .guide-line.v::before { top: 0; bottom: 0; left: -3px; width: 7px; }
+    .guide-line.preview { opacity: 0.85; pointer-events: none; }
+    .guide-readout {
+      position: absolute; z-index: 4; pointer-events: none;
+      background: rgba(0, 20, 40, 0.82); color: #7ee7ff; font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      padding: 2px 6px; border-radius: 4px; white-space: nowrap;
+    }
+    .snap-px-ctrl { display: inline-flex; align-items: center; gap: 6px; }
+    .snap-px-ctrl .ant-input-number { width: 64px; }
+    .settings-modal .ant-modal { max-width: calc(100vw - 32px); padding-bottom: 0; }
+    .settings-modal .ant-modal-content {
+      max-height: calc(100vh - 32px); display: flex; flex-direction: column; overflow: hidden;
+    }
+    .settings-modal .ant-modal-body { overflow-y: auto; max-height: calc(100vh - 160px); }
+    .cls-edit-row { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+    .cls-edit-idx {
+      width: 22px; text-align: right; color: #8c8c8c; font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; flex: 0 0 auto;
+    }
     .canvas-hint {
       position: absolute; left: 12px; bottom: 12px; z-index: 2;
       color: #bfbfbf; font-size: 12px; background: rgba(0,0,0,.5);
@@ -88,6 +151,14 @@
   </script>
   <script type="text/babel">
     const { useState, useEffect, useRef, useCallback } = React;
+    const RULER_SIZE = 22;
+    const GUIDE_SNAP_CSS_PX = 12;
+    const GUIDE_SNAP_CSS_PX_MAX = 64;
+    function guideSnapPx(conf) {
+      const n = Number(conf?.guide_snap_px);
+      if (!Number.isFinite(n)) return GUIDE_SNAP_CSS_PX;
+      return Math.max(0, Math.min(GUIDE_SNAP_CSS_PX_MAX, Math.round(n)));
+    }
     const {
       Layout, Typography, Card, Button, Space, message, Modal, Tag, Input, InputNumber,
       Upload, Form, Checkbox, Select, Radio,
@@ -137,6 +208,64 @@
       return Math.abs(s) * 0.5;
     }
 
+    function niceTickStep(spanPx, spanUnits, targetPx) {
+      const pxPer = (spanPx || 1) / (spanUnits || 1);
+      const raw = (targetPx || 56) / Math.max(pxPer, 1e-6);
+      const mag = Math.pow(10, Math.floor(Math.log10(Math.max(raw, 1e-6))));
+      const n = raw / mag;
+      const nice = n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10;
+      return Math.max(1, nice * mag);
+    }
+
+    function paintRuler(cv, axis, sizePx, natural) {
+      if (!cv || !sizePx || !natural) return;
+      const dpr = window.devicePixelRatio || 1;
+      const w = axis === "h" ? sizePx : RULER_SIZE;
+      const h = axis === "h" ? RULER_SIZE : sizePx;
+      cv.width = Math.max(1, Math.round(w * dpr));
+      cv.height = Math.max(1, Math.round(h * dpr));
+      cv.style.width = w + "px";
+      cv.style.height = h + "px";
+      const ctx = cv.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = "#2b2b2b";
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = "#b0b0b0";
+      ctx.fillStyle = "#d8d8d8";
+      ctx.lineWidth = 1;
+      ctx.font = "9px ui-monospace, Menlo, Consolas, monospace";
+      const step = niceTickStep(sizePx, natural, 56);
+      const minor = step >= 10 ? step / 5 : Math.max(1, step / 2);
+      ctx.beginPath();
+      for (let u = 0; u <= natural + 1e-6; u += minor) {
+        const major = Math.abs(u / step - Math.round(u / step)) < 1e-6;
+        const p = (u / natural) * sizePx;
+        const tick = major ? 10 : 5;
+        if (axis === "h") {
+          ctx.moveTo(Math.round(p) + 0.5, RULER_SIZE);
+          ctx.lineTo(Math.round(p) + 0.5, RULER_SIZE - tick);
+        } else {
+          ctx.moveTo(RULER_SIZE, Math.round(p) + 0.5);
+          ctx.lineTo(RULER_SIZE - tick, Math.round(p) + 0.5);
+        }
+      }
+      ctx.stroke();
+      const labelAt = (u, p) => {
+        const text = String(Math.round(u));
+        if (axis === "h") {
+          ctx.fillText(text, Math.min(sizePx - ctx.measureText(text).width - 1, p + 2), 10);
+        } else {
+          ctx.save();
+          ctx.translate(11, Math.min(sizePx - 2, p + 12));
+          ctx.rotate(-Math.PI / 2);
+          ctx.fillText(text, 0, 0);
+          ctx.restore();
+        }
+      };
+      labelAt(0, 0);
+      for (let u = step; u < natural; u += step) labelAt(u, (u / natural) * sizePx);
+    }
+
     /** Draw large polys under small ones; selected always on top. Returns index order. */
     function polyDrawOrder(polys, selected) {
       const idx = polys.map((_, i) => i);
@@ -150,42 +279,94 @@
 
     function SettingsModal({ open, onClose, conf, onSaved }) {
       const [form] = Form.useForm();
+      const [classList, setClassList] = useState([""]);
+      const [exportPathMode, setExportPathMode] = useState("detect");
+      const exportDirsRef = useRef({ detect: "data/yolo", segment: "data/yolo_seg" });
       const backends = conf?.assist?.backends || [];
       useEffect(() => {
         if (open && conf) {
+          const mode = conf.label_mode || "detect";
+          const dirs = {
+            detect: conf.export_subdir || "data/yolo",
+            segment: conf.export_seg_subdir || "data/yolo_seg",
+          };
+          exportDirsRef.current = dirs;
+          setExportPathMode(mode);
           form.setFieldsValue({
             rs_detect_root: conf.rs_detect_root,
-            export_subdir: conf.export_subdir,
-            export_seg_subdir: conf.export_seg_subdir || "data/yolo_seg",
+            export_path: dirs[mode] || dirs.detect,
             inbox: conf.inbox || "",
             captures_dir: conf.captures_dir_override || conf.captures_dir || "",
             val_ratio: conf.val_ratio,
-            classes: (conf.classes || []).join(", "),
-            export_unlabeled: conf.export_unlabeled ? "是" : "否",
-            label_mode: conf.label_mode || "detect",
+            export_unlabeled: !!conf.export_unlabeled,
+            guide_snap_px: guideSnapPx(conf),
+            label_mode: mode,
             assist_default: conf.assist?.default || (backends[0] && backends[0].id) || "",
           });
+          const names = (conf.classes || []).map((s) => String(s || "").trim()).filter(Boolean);
+          setClassList(names.length ? names : [""]);
         }
       }, [open, conf, form]); // eslint-disable-line
+
+      const onLabelModeChange = (mode) => {
+        const nextMode = mode === "segment" ? "segment" : "detect";
+        const currentPath = String(form.getFieldValue("export_path") || "").trim();
+        exportDirsRef.current = {
+          ...exportDirsRef.current,
+          [exportPathMode]: currentPath || exportDirsRef.current[exportPathMode],
+        };
+        setExportPathMode(nextMode);
+        form.setFieldsValue({
+          export_path: exportDirsRef.current[nextMode]
+            || (nextMode === "segment" ? "data/yolo_seg" : "data/yolo"),
+        });
+      };
+
+      const moveClass = (from, to) => {
+        setClassList((prev) => {
+          if (to < 0 || to >= prev.length) return prev;
+          const next = prev.slice();
+          const [item] = next.splice(from, 1);
+          next.splice(to, 0, item);
+          return next;
+        });
+      };
 
       const onOk = async () => {
         try {
           const v = await form.validateFields();
-          const classes = String(v.classes || "").split(",").map((s) => s.trim()).filter(Boolean);
-          const rawUnlab = String(v.export_unlabeled || "").trim().toLowerCase();
-          const exportUnlabeled = ["是", "true", "1", "yes", "y"].includes(rawUnlab);
+          const classes = classList.map((s) => String(s || "").trim()).filter(Boolean);
+          if (!classes.length) {
+            message.error("至少保留一个类别");
+            return;
+          }
+          const seen = new Set();
+          for (const name of classes) {
+            if (seen.has(name)) {
+              message.error("类别名不能重复：" + name);
+              return;
+            }
+            seen.add(name);
+          }
+          const mode = v.label_mode === "segment" ? "segment" : "detect";
+          const exportPath = String(v.export_path || "").trim();
+          const dirs = {
+            ...exportDirsRef.current,
+            [mode]: exportPath,
+          };
           const next = await api("/api/settings", {
             method: "PUT",
             body: JSON.stringify({
               rs_detect_root: v.rs_detect_root,
-              export_subdir: v.export_subdir,
-              export_seg_subdir: v.export_seg_subdir,
+              export_subdir: dirs.detect,
+              export_seg_subdir: dirs.segment,
               inbox: String(v.inbox || "").trim(),
               captures_dir: String(v.captures_dir || "").trim() || "",
               val_ratio: Number(v.val_ratio),
               classes,
-              export_unlabeled: exportUnlabeled,
-              label_mode: v.label_mode,
+              export_unlabeled: !!v.export_unlabeled,
+              guide_snap_px: guideSnapPx({ guide_snap_px: v.guide_snap_px }),
+              label_mode: mode,
               assist: { default: v.assist_default },
             }),
           });
@@ -199,13 +380,37 @@
       };
 
       return (
-        <Modal title="设置 · 快速标注" open={open} onCancel={onClose} onOk={onOk} cancelText="取消" okText="保存" destroyOnClose width={600}>
+        <Modal
+          title="设置 · 快速标注"
+          open={open}
+          onCancel={onClose}
+          onOk={onOk}
+          cancelText="取消"
+          okText="保存"
+          destroyOnClose
+          width={600}
+          centered
+          className="settings-modal"
+          styles={{ body: { maxHeight: "calc(100vh - 160px)", overflowY: "auto" } }}
+          bodyStyle={{ maxHeight: "calc(100vh - 160px)", overflowY: "auto" }}
+        >
           <Form form={form} layout="vertical">
             <Form.Item name="label_mode" label="标注模式" rules={[{ required: true }]}>
-              <Select options={[
-                { value: "detect", label: "Detect · 矩形框" },
-                { value: "segment", label: "Segment · 多边形 / 辅助标注" },
-              ]} />
+              <Select
+                options={[
+                  { value: "detect", label: "Detect · 矩形框" },
+                  { value: "segment", label: "Segment · 多边形 / 辅助标注" },
+                ]}
+                onChange={onLabelModeChange}
+              />
+            </Form.Item>
+            <Form.Item
+              name="export_path"
+              label="导出子目录"
+              extra={exportPathMode === "segment" ? "当前为 Segment，保存后写入多边形导出目录" : "当前为 Detect，保存后写入矩形框导出目录"}
+              rules={[{ required: true, message: "请填写导出子目录" }]}
+            >
+              <Input className="mono" placeholder={exportPathMode === "segment" ? "data/yolo_seg" : "data/yolo"} />
             </Form.Item>
             <Form.Item label="工作区路径（只读）">
               <Input value={conf?.workspace || ""} disabled className="mono" />
@@ -216,23 +421,56 @@
             <Form.Item name="rs_detect_root" label="rs-detect 根目录" rules={[{ required: true }]}>
               <Input className="mono" />
             </Form.Item>
-            <Form.Item name="export_subdir" label="导出子目录（detect）" rules={[{ required: true }]}>
-              <Input className="mono" placeholder="data/yolo" />
-            </Form.Item>
-            <Form.Item name="export_seg_subdir" label="导出子目录（segment）" rules={[{ required: true }]}>
-              <Input className="mono" placeholder="data/yolo_seg" />
-            </Form.Item>
             <Form.Item name="captures_dir" label="拍照目录" extra="留空则用 rs-detect/data/captures">
               <Input className="mono" />
             </Form.Item>
             <Form.Item name="val_ratio" label="验证集比例" rules={[{ required: true }]}>
               <InputNumber min={0} max={0.5} step={0.05} style={{ width: "100%" }} />
             </Form.Item>
-            <Form.Item name="classes" label="类别（逗号分隔）" rules={[{ required: true }]}>
-              <Input placeholder="cardboard" />
+            <Form.Item
+              label="类别"
+              required
+              extra="每行一个类别，左侧数字即类别编号。调整顺序会改变编号，已有标注按编号对应。"
+            >
+              {classList.map((name, i) => (
+                <div key={i} className="cls-edit-row">
+                  <span className="cls-edit-idx">{i}</span>
+                  <span className="swatch" style={{ background: COLORS[i % COLORS.length] }} />
+                  <Input
+                    value={name}
+                    placeholder="类别名称"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setClassList((prev) => prev.map((x, j) => (j === i ? val : x)));
+                    }}
+                    onPressEnter={() => {
+                      if (i === classList.length - 1) setClassList((prev) => prev.concat([""]));
+                    }}
+                  />
+                  <Button size="small" disabled={i === 0} onClick={() => moveClass(i, i - 1)}>↑</Button>
+                  <Button size="small" disabled={i === classList.length - 1} onClick={() => moveClass(i, i + 1)}>↓</Button>
+                  <Button
+                    size="small"
+                    danger
+                    disabled={classList.length <= 1}
+                    onClick={() => setClassList((prev) => prev.filter((_, j) => j !== i))}
+                  >删</Button>
+                </div>
+              ))}
+              <Button type="dashed" block onClick={() => setClassList((prev) => prev.concat([""]))}>
+                添加类别
+              </Button>
             </Form.Item>
-            <Form.Item name="export_unlabeled" label="是否导出未标注图" extra="填写：是 / 否">
-              <Input placeholder="否" />
+            <Form.Item name="export_unlabeled" label="是否导出未标注图" valuePropName="checked">
+              <Checkbox>导出未标注图片</Checkbox>
+            </Form.Item>
+            <Form.Item
+              name="guide_snap_px"
+              label="交点吸附范围"
+              extra="画框时，鼠标距离横竖辅助线交点不超过该像素就会吸上去。0 表示关闭。"
+              rules={[{ required: true, message: "请填写吸附范围" }]}
+            >
+              <InputNumber min={0} max={64} step={1} precision={0} addonAfter="像素" style={{ width: "100%" }} />
             </Form.Item>
             <div className="section-title">辅助标注后端</div>
             <Form.Item
@@ -368,12 +606,21 @@
       const [textPrompt, setTextPrompt] = useState("");
       const [assistBox, setAssistBox] = useState(null); // [x1,y1,x2,y2] norm
       const canvasRef = useRef(null);
+      const rulerHRef = useRef(null);
+      const rulerVRef = useRef(null);
+      const canvasStackRef = useRef(null);
       const drawRef = useRef({ drawing: false, start: null, hover: null });
       const promptByClsRef = useRef({}); // 每类记住各自提示词，切换 label 时同步切换
+      const guideDragRef = useRef(null);
       const stateRef = useRef({});
+      const [guides, setGuides] = useState({ v: [], h: [] }); // normalized 0–1
+      const [guidePreview, setGuidePreview] = useState(null); // {axis:'v'|'h', pos, px}
+      const [canvasDisp, setCanvasDisp] = useState({ w: 0, h: 0 });
+      const [ctrlHeld, setCtrlHeld] = useState(false);
+      const [snapHit, setSnapHit] = useState(null); // {x,y} normalized intersection while drawing
       stateRef.current = {
         items, idx, boxes, polygons, selected, activeCls, dirty, img, conf, seg, tool, draftPts, samPts,
-        assistId, assistBox, textPrompt,
+        assistId, assistBox, textPrompt, guides,
       };
 
       const classes = conf?.classes || ["cardboard"];
@@ -421,7 +668,9 @@
 
       const refreshList = useCallback(async () => {
         const data = await api("/api/images");
-        setItems(data.items || []);
+        const next = data.items || [];
+        stateRef.current.items = next;
+        setItems(next);
         return data;
       }, []);
 
@@ -546,6 +795,20 @@
             ctx.setLineDash([6, 4]);
             ctx.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
             ctx.setLineDash([]);
+            if (dr.snapStart) {
+              ctx.beginPath();
+              ctx.arc(dr.start[0], dr.start[1], 5, 0, Math.PI * 2);
+              ctx.strokeStyle = "#1ec8ff";
+              ctx.lineWidth = 2;
+              ctx.stroke();
+            }
+            if (dr.snapHover) {
+              ctx.beginPath();
+              ctx.arc(dr.hover[0], dr.hover[1], 5, 0, Math.PI * 2);
+              ctx.strokeStyle = "#1ec8ff";
+              ctx.lineWidth = 2;
+              ctx.stroke();
+            }
           }
         }
       }, []);
@@ -648,7 +911,34 @@
         image.src = "/api/image/" + encodeURIComponent(it.name) + "?t=" + Date.now();
       }, [saveCurrent]);
 
-      useEffect(() => { redraw(); }, [img, boxes, polygons, selected, activeCls, draftPts, samPts, assistBox, tool, redraw]);
+      const syncCanvasDisp = useCallback(() => {
+        const cv = canvasRef.current;
+        if (!cv) return;
+        const r = cv.getBoundingClientRect();
+        const w = Math.round(r.width), h = Math.round(r.height);
+        setCanvasDisp((prev) => (prev.w === w && prev.h === h) ? prev : { w, h });
+      }, []);
+
+      useEffect(() => { redraw(); syncCanvasDisp(); }, [img, boxes, polygons, selected, activeCls, draftPts, samPts, assistBox, tool, redraw, syncCanvasDisp]);
+
+      useEffect(() => {
+        const cv = canvasRef.current;
+        if (!cv) return;
+        syncCanvasDisp();
+        const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncCanvasDisp) : null;
+        if (ro) ro.observe(cv);
+        window.addEventListener("resize", syncCanvasDisp);
+        return () => {
+          if (ro) ro.disconnect();
+          window.removeEventListener("resize", syncCanvasDisp);
+        };
+      }, [img, seg, redraw, syncCanvasDisp]);
+
+      useEffect(() => {
+        if (seg || !img) return;
+        paintRuler(rulerHRef.current, "h", canvasDisp.w, img.naturalWidth);
+        paintRuler(rulerVRef.current, "v", canvasDisp.h, img.naturalHeight);
+      }, [seg, img, canvasDisp]);
 
       useEffect(() => {
         refreshList()
@@ -664,6 +954,122 @@
           (ev.clientY - r.top) * (cv.height / r.height),
         ];
       };
+
+      const canvasNormPos = (ev) => {
+        const cv = canvasRef.current;
+        if (!cv) return [0, 0];
+        const r = cv.getBoundingClientRect();
+        return [
+          (ev.clientX - r.left) / Math.max(r.width, 1),
+          (ev.clientY - r.top) / Math.max(r.height, 1),
+        ];
+      };
+
+      const snapToGuideIntersection = (x, y) => {
+        const image = stateRef.current.img;
+        const cv = canvasRef.current;
+        const g = stateRef.current.guides || { v: [], h: [] };
+        if (!image || !cv || !(g.v || []).length || !(g.h || []).length) {
+          return { x, y, snapped: false, nx: null, ny: null };
+        }
+        const r = cv.getBoundingClientRect();
+        const W = cv.width || image.naturalWidth;
+        const H = cv.height || image.naturalHeight;
+        const snapCss = guideSnapPx(stateRef.current.conf);
+        if (snapCss <= 0) {
+          return { x, y, snapped: false, nx: null, ny: null };
+        }
+        const threshX = snapCss * (W / Math.max(r.width, 1));
+        const threshY = snapCss * (H / Math.max(r.height, 1));
+        let best = null;
+        let bestD = Infinity;
+        (g.v || []).forEach((vx) => {
+          const gx = vx * W;
+          if (Math.abs(x - gx) > threshX) return;
+          (g.h || []).forEach((hy) => {
+            const gy = hy * H;
+            if (Math.abs(y - gy) > threshY) return;
+            const d = (x - gx) * (x - gx) + (y - gy) * (y - gy);
+            if (d < bestD) {
+              bestD = d;
+              best = { x: gx, y: gy, snapped: true, nx: vx, ny: hy };
+            }
+          });
+        });
+        return best || { x, y, snapped: false, nx: null, ny: null };
+      };
+
+      const beginGuideDrag = (ev, axis, index) => {
+        if (seg || !stateRef.current.img || ev.button !== 0) return;
+        if (index >= 0 && !ev.ctrlKey) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const [nx, ny] = canvasNormPos(ev);
+        const pos = axis === "v" ? nx : ny;
+        guideDragRef.current = { axis, index, creating: index < 0 };
+        const image = stateRef.current.img;
+        const px = axis === "v"
+          ? Math.round(Math.max(0, Math.min(1, pos)) * image.naturalWidth)
+          : Math.round(Math.max(0, Math.min(1, pos)) * image.naturalHeight);
+        setGuidePreview({ axis, pos, px, index });
+      };
+
+      useEffect(() => {
+        const onMove = (ev) => {
+          const drag = guideDragRef.current;
+          if (!drag || !stateRef.current.img) return;
+          const [nx, ny] = canvasNormPos(ev);
+          const pos = drag.axis === "v" ? nx : ny;
+          const image = stateRef.current.img;
+          const px = drag.axis === "v"
+            ? Math.round(Math.max(0, Math.min(1, pos)) * image.naturalWidth)
+            : Math.round(Math.max(0, Math.min(1, pos)) * image.naturalHeight);
+          setGuidePreview({ axis: drag.axis, pos, px, index: drag.index });
+        };
+        const onUp = (ev) => {
+          const drag = guideDragRef.current;
+          if (!drag) return;
+          guideDragRef.current = null;
+          setGuidePreview(null);
+          const [nx, ny] = canvasNormPos(ev);
+          const pos = drag.axis === "v" ? nx : ny;
+          const inside = pos >= 0 && pos <= 1;
+          setGuides((prev) => {
+            const key = drag.axis;
+            const list = prev[key].slice();
+            if (drag.creating) {
+              if (inside) list.push(pos);
+              return { ...prev, [key]: list };
+            }
+            if (drag.index < 0 || drag.index >= list.length) return prev;
+            if (!inside) {
+              list.splice(drag.index, 1);
+            } else {
+              list[drag.index] = pos;
+            }
+            return { ...prev, [key]: list };
+          });
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+        return () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+        };
+      }, []); // eslint-disable-line
+
+      useEffect(() => {
+        const syncCtrl = (ev) => setCtrlHeld(!!ev.ctrlKey);
+        const clearCtrl = () => setCtrlHeld(false);
+        window.addEventListener("keydown", syncCtrl);
+        window.addEventListener("keyup", syncCtrl);
+        window.addEventListener("blur", clearCtrl);
+        return () => {
+          window.removeEventListener("keydown", syncCtrl);
+          window.removeEventListener("keyup", syncCtrl);
+          window.removeEventListener("blur", clearCtrl);
+        };
+      }, []);
 
       const hitTestBox = (x, y) => {
         const image = stateRef.current.img;
@@ -717,6 +1123,8 @@
       };
 
       const onMouseDown = (ev) => {
+        if (guideDragRef.current) return;
+        if (ev.target && ev.target.closest && ev.target.closest(".ruler-stage .ruler-h, .ruler-stage .ruler-v, .guide-line")) return;
         if (!stateRef.current.img || ev.button !== 0) return;
         const [x, y] = canvasPos(ev);
         const image = stateRef.current.img;
@@ -757,13 +1165,26 @@
           return;
         }
         setSelected(-1);
-        drawRef.current = { drawing: true, start: [x, y], hover: [x, y] };
+        const snapped = snapToGuideIntersection(x, y);
+        drawRef.current = {
+          drawing: true, start: [snapped.x, snapped.y], hover: [snapped.x, snapped.y],
+          snapStart: snapped.snapped, snapHover: snapped.snapped,
+        };
+        setSnapHit(snapped.snapped ? { x: snapped.nx, y: snapped.ny } : null);
         redraw();
       };
 
       const onMouseMove = (ev) => {
+        if (guideDragRef.current) return;
         if (drawRef.current.drawing) {
-          drawRef.current.hover = canvasPos(ev);
+          let [hx, hy] = canvasPos(ev);
+          if (!stateRef.current.seg) {
+            const snapped = snapToGuideIntersection(hx, hy);
+            hx = snapped.x; hy = snapped.y;
+            drawRef.current.snapHover = snapped.snapped;
+            setSnapHit(snapped.snapped ? { x: snapped.nx, y: snapped.ny } : null);
+          }
+          drawRef.current.hover = [hx, hy];
           redraw();
         }
       };
@@ -771,8 +1192,13 @@
       const endDraw = (ev) => {
         if (!drawRef.current.drawing || !stateRef.current.img) return;
         const [x0, y0] = drawRef.current.start;
-        const [x1, y1] = canvasPos(ev);
+        let [x1, y1] = canvasPos(ev);
+        if (!stateRef.current.seg) {
+          const snapped = snapToGuideIntersection(x1, y1);
+          x1 = snapped.x; y1 = snapped.y;
+        }
         drawRef.current = { drawing: false, start: null, hover: null };
+        setSnapHit(null);
         const w = Math.abs(x1 - x0), h = Math.abs(y1 - y0);
         if (w < 4 || h < 4) { redraw(); return; }
         const W = stateRef.current.img.naturalWidth, H = stateRef.current.img.naturalHeight;
@@ -1015,6 +1441,13 @@
   S         保存
   1–9       切换类别（有选中则改类）
 
+矩形框辅助线
+  从顶部标尺向下拖     水平亮蓝辅助线
+  从左侧标尺向右拖     竖直亮蓝辅助线
+  按住 Ctrl 拖动       移动已生成的辅助线
+  拖出图片外 / 双击     删除该辅助线（需按住 Ctrl）
+  画框靠近横竖交点     自动磁吸到交点（范围可在工具栏或设置里改）
+
 多边形
   V         画多边形工具
   Enter     闭合当前多边形
@@ -1179,7 +1612,7 @@
           : tool === "pos" || tool === "neg"
             ? "点击正/负点 · R 精修 · S 保存 · ? 快捷键"
             : "点击加点 · Enter 闭合 · 填提示词后 P 辅助标注 · S 保存 · ? 快捷键")
-        : "拖拽画框 · Delete 删 · S 保存 · A/D 翻页 · 1–9 类别 · ? 快捷键";
+        : "拖拽画框 · 交点磁吸 · Ctrl 移动辅助线 · 从标尺拉出亮蓝线 · Delete 删 · S 保存 · A/D 翻页 · ? 快捷键";
 
       return (
         <div className="label-layout">
@@ -1252,7 +1685,40 @@
                     <Button size="small" onClick={showShortcutHelp}>快捷键 ?</Button>
                   </>
                 )}
-                {!seg && <Button size="small" onClick={showShortcutHelp}>快捷键 ?</Button>}
+                {!seg && (
+                  <>
+                    <Button size="small" onClick={showShortcutHelp}>快捷键 ?</Button>
+                    <Button
+                      size="small"
+                      disabled={!guides.v.length && !guides.h.length}
+                      onClick={() => { setGuides({ v: [], h: [] }); setGuidePreview(null); }}
+                    >清除辅助线</Button>
+                    <span className="snap-px-ctrl" title="画框时吸附到辅助线交点的范围，0 为关闭">
+                      <Text type="secondary" style={{ fontSize: 12 }}>吸附</Text>
+                      <InputNumber
+                        size="small"
+                        min={0}
+                        max={64}
+                        step={1}
+                        precision={0}
+                        value={guideSnapPx(conf)}
+                        onChange={(v) => {
+                          if (v == null) return;
+                          const px = guideSnapPx({ guide_snap_px: v });
+                          onConfSaved({ ...conf, guide_snap_px: px });
+                          api("/api/settings", {
+                            method: "PUT",
+                            body: JSON.stringify({ guide_snap_px: px }),
+                          }).then(onConfSaved).catch((e) => {
+                            message.error(String(e.message || e));
+                            api("/api/config").then(onConfSaved).catch(() => {});
+                          });
+                        }}
+                      />
+                      <Text type="secondary" style={{ fontSize: 12 }}>px</Text>
+                    </span>
+                  </>
+                )}
                 <Button size="small" danger disabled={selected < 0} onClick={deleteSelected}>
                   {seg ? "删实例" : "删框"}
                 </Button>
@@ -1281,13 +1747,95 @@
             }
           >
             <div
-              className="canvas-wrap"
+              className={"canvas-wrap" + (!seg && img ? " detect-rulers" : "") + (ctrlHeld ? " ctrl-guides" : "")}
               onMouseDown={onMouseDown}
               onMouseMove={onMouseMove}
               onMouseUp={endDraw}
-              onMouseLeave={(ev) => { if (drawRef.current.drawing) endDraw(ev); }}
+              onMouseLeave={(ev) => {
+                if (drawRef.current.drawing) endDraw(ev);
+                setSnapHit(null);
+              }}
             >
-              <canvas ref={canvasRef} />
+              <div className={!seg && img ? "ruler-stage" : undefined}>
+                {!seg && img && (
+                  <>
+                    <div className="ruler-corner" title="标尺原点" />
+                    <canvas
+                      ref={rulerHRef}
+                      className="ruler-h"
+                      title="向下拖出水平辅助线"
+                      onMouseDown={(ev) => beginGuideDrag(ev, "h", -1)}
+                    />
+                    <canvas
+                      ref={rulerVRef}
+                      className="ruler-v"
+                      title="向右拖出竖直辅助线"
+                      onMouseDown={(ev) => beginGuideDrag(ev, "v", -1)}
+                    />
+                  </>
+                )}
+                <div className="canvas-stack" ref={canvasStackRef}>
+                  <canvas ref={canvasRef} className="label-canvas" />
+                  {!seg && img && (
+                    <div className="guide-layer">
+                      {guides.h.map((pos, i) => (
+                        (guidePreview && guidePreview.axis === "h" && guidePreview.index === i) ? null : (
+                        <div
+                          key={"h" + i}
+                          className="guide-line h"
+                          style={{ top: (pos * 100) + "%" }}
+                          title="按住 Ctrl 拖动调整 · 拖出图片或双击删除"
+                          onMouseDown={(ev) => beginGuideDrag(ev, "h", i)}
+                          onDoubleClick={(ev) => {
+                            if (!ev.ctrlKey) return;
+                            ev.preventDefault();
+                            ev.stopPropagation();
+                            setGuides((prev) => ({ ...prev, h: prev.h.filter((_, j) => j !== i) }));
+                          }}
+                        />
+                        )
+                      ))}
+                      {guides.v.map((pos, i) => (
+                        (guidePreview && guidePreview.axis === "v" && guidePreview.index === i) ? null : (
+                        <div
+                          key={"v" + i}
+                          className="guide-line v"
+                          style={{ left: (pos * 100) + "%" }}
+                          title="按住 Ctrl 拖动调整 · 拖出图片或双击删除"
+                          onMouseDown={(ev) => beginGuideDrag(ev, "v", i)}
+                          onDoubleClick={(ev) => {
+                            if (!ev.ctrlKey) return;
+                            ev.preventDefault();
+                            ev.stopPropagation();
+                            setGuides((prev) => ({ ...prev, v: prev.v.filter((_, j) => j !== i) }));
+                          }}
+                        />
+                        )
+                      ))}
+                      {guides.v.map((vx, vi) => guides.h.map((hy, hi) => (
+                        <div
+                          key={"x" + vi + "-" + hi}
+                          className={"guide-cross" + (snapHit && snapHit.x === vx && snapHit.y === hy ? " snap" : "")}
+                          style={{ left: (vx * 100) + "%", top: (hy * 100) + "%" }}
+                        />
+                      )))}
+                      {guidePreview && (
+                        <div
+                          className={"guide-line preview " + guidePreview.axis}
+                          style={guidePreview.axis === "h"
+                            ? { top: (Math.max(0, Math.min(1, guidePreview.pos)) * 100) + "%" }
+                            : { left: (Math.max(0, Math.min(1, guidePreview.pos)) * 100) + "%" }}
+                        />
+                      )}
+                      {guidePreview && (
+                        <div className="guide-readout" style={{ left: "8px", top: "8px" }}>
+                          {guidePreview.axis === "v" ? "x " : "y "}{guidePreview.px}px
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
               <div className="canvas-hint">{hint}</div>
             </div>
           </Card>

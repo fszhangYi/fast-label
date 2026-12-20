@@ -184,6 +184,12 @@ def load_config(path: Path | None = None) -> dict[str, Any]:
     if label_mode not in ("detect", "segment"):
         label_mode = "detect"
 
+    try:
+        guide_snap_px = int(raw.get("guide_snap_px") if raw.get("guide_snap_px") is not None else 12)
+    except (TypeError, ValueError):
+        guide_snap_px = 12
+    guide_snap_px = max(0, min(64, guide_snap_px))
+
     assist = _load_assist(raw)
     # legacy sam mirror = default backend (for older callers)
     default_be = next((b for b in assist["backends"] if b["id"] == assist["default"]), None)
@@ -218,6 +224,7 @@ def load_config(path: Path | None = None) -> dict[str, Any]:
         "val_ratio": float(raw.get("val_ratio") or 0.2),
         "seed": int(raw.get("seed") or 42),
         "export_unlabeled": bool(raw.get("export_unlabeled") or False),
+        "guide_snap_px": guide_snap_px,
         "label_mode": label_mode,
         "assist": assist,
         "sam": sam_mirror,
@@ -322,6 +329,15 @@ def persist_config_fields(cfg: dict[str, Any], updates: dict[str, Any]) -> None:
             cfg["export_seg_subdir"] = str(val)
         elif key == "export_unlabeled":
             cfg["export_unlabeled"] = bool(val)
+        elif key == "guide_snap_px":
+            try:
+                px = int(val)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("guide_snap_px must be an integer 0–64") from exc
+            if px < 0 or px > 64:
+                raise ValueError("guide_snap_px must be an integer 0–64")
+            cfg["guide_snap_px"] = px
+            raw["guide_snap_px"] = px
         elif key == "label_mode":
             mode = str(val).strip().lower()
             if mode not in ("detect", "segment"):

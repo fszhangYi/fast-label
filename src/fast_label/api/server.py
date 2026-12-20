@@ -81,6 +81,7 @@ class SettingsPayload(BaseModel):
     captures_dir: Optional[str] = None
     inbox: Optional[str] = None
     export_unlabeled: Optional[bool] = None
+    guide_snap_px: Optional[int] = None
     seed: Optional[int] = None
     label_mode: Optional[str] = None
     hard_cases_dir: Optional[str] = None

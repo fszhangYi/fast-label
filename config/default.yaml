@@ -11,8 +11,9 @@ export_seg_subdir: data/yolo_seg
 val_ratio: 0.2
 seed: 42
 export_unlabeled: false
+guide_snap_px: 12
 captures_dir: /home/ubuntu/autodl-tmp/rs-detect/data/captures
-label_mode: segment
+label_mode: detect
 hard_cases_dir: data/hard_cases
 assist:
   default: sam3_gpu
