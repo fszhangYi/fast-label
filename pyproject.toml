@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fast-label"
+version = "0.1.0"
+description = "Fast YOLO box labeling companion for rs-detect cardboard training"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "fastapi",
+  "uvicorn",
+  "pydantic",
+  "PyYAML",
+  "Pillow",
+  "python-multipart",
+]
+
+[project.scripts]
+fast-label = "fast_label.api.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

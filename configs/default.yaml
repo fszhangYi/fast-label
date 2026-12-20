@@ -1,0 +1,37 @@
+host: 0.0.0.0
+port: 6010
+workspace: data/workspace
+inbox: /home/ubuntu/autodl-tmp/fast-label/data/inbox
+classes:
+- cardboard
+- wuliao
+rs_detect_root: /home/ubuntu/autodl-tmp/rs-detect
+export_subdir: data/yolo
+export_seg_subdir: data/yolo_seg
+val_ratio: 0.2
+seed: 42
+export_unlabeled: false
+captures_dir: /home/ubuntu/autodl-tmp/rs-detect/data/captures
+label_mode: segment
+hard_cases_dir: data/hard_cases
+
+# 辅助标注：生产后端为 GPU 机 /root/autodl-tmp/server_sam3（见 docs/sam3-gpu-sync.md）
+# 本机隧道：ssh -CNg -L 6006:127.0.0.1:6006 root@connect.nmb2.seetacloud.com -p 34759
+# 也可用环境变量覆盖：FAST_LABEL_SAM_URL / FAST_LABEL_SAM_TOKEN
+assist:
+  default: sam3_gpu
+  backends:
+  - id: sam3_gpu
+    name: SAM3 · GPU
+    enabled: true
+    base_url: http://127.0.0.1:6006
+    token: ""
+    timeout_s: 60
+    prelabel_max_side: 1024
+    prompts:
+      text: true
+      box: false
+      points: true
+    capabilities:
+      prelabel: true
+      interact: true
